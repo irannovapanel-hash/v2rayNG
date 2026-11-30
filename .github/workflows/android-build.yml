@@ -1,0 +1,226 @@
+name: V2Zaki Android Build Workflow
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_flavor:
+        description: 'Build flavor (playstore = clean V2Zaki name, fdroid = F-Droid suffix)'
+        required: false
+        default: 'playstore'
+        type: choice
+        options:
+          - playstore
+          - fdroid
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - 'V2rayNG/**'
+      - 'compile-hevtun.sh'
+      - '.gitmodules'
+      - '!V2rayNG/**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2zaki-android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build V2Zaki APKs (Universal, ARM64-v8a, ARMv7a)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code and submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: 'recursive'
+          fetch-depth: '0'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: false
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+
+      - name: Install Android NDK and configure Gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VER="30.0.16248370"
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --channel=0 \
+            --install "ndk;${NDK_VER}"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VER}" >> "$GITHUB_ENV"
+
+          GRADLE_FILE="${{ github.workspace }}/V2rayNG/app/build.gradle.kts"
+          if ! grep -q 'ndkVersion' "$GRADLE_FILE"; then
+            sed -i "/namespace = /a\\    ndkVersion = \"${NDK_VER}\"" "$GRADLE_FILE"
+          fi
+
+      - name: Restore cached libhevtun
+        id: cache-libhevtun-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/libs
+          key: libhevtun-${{ runner.os }}-${{ env.NDK_HOME }}-${{ hashFiles('.git/modules/hev-socks5-tunnel/HEAD') }}-${{ hashFiles('compile-hevtun.sh') }}
+
+      - name: Build libhevtun native binaries
+        if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash compile-hevtun.sh
+
+      - name: Save libhevtun cache
+        if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/libs
+          key: libhevtun-${{ runner.os }}-${{ env.NDK_HOME }}-${{ hashFiles('.git/modules/hev-socks5-tunnel/HEAD') }}-${{ hashFiles('compile-hevtun.sh') }}
+
+      - name: Copy libhevtun into app module
+        shell: bash
+        run: |
+          mkdir -p "${{ github.workspace }}/V2rayNG/app/libs"
+          cp -r "${{ github.workspace }}/libs/." "${{ github.workspace }}/V2rayNG/app/libs/"
+
+      - name: Resolve AndroidLibXrayLite tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          CURRENT_TAG=""
+          if [[ -d AndroidLibXrayLite ]]; then
+            pushd AndroidLibXrayLite >/dev/null
+            CURRENT_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+            popd >/dev/null
+          fi
+          if [[ -z "$CURRENT_TAG" ]]; then
+            CURRENT_TAG="$(curl -fsSL https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)"
+          fi
+          echo "Using AndroidLibXrayLite tag: $CURRENT_TAG"
+          echo "CURRENT_TAG=$CURRENT_TAG" >> "$GITHUB_ENV"
+
+      - name: Download libv2ray.aar
+        uses: robinraju/release-downloader@v1.13
+        with:
+          repository: '2dust/AndroidLibXrayLite'
+          tag: ${{ env.CURRENT_TAG }}
+          fileName: 'libv2ray.aar'
+          out-file-path: V2rayNG/app/libs/
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare APK Signing Keystore
+        id: keystore
+        env:
+          CUSTOM_KS_B64: ${{ secrets.APP_KEYSTORE_BASE64 }}
+          CUSTOM_STORE_PASS: ${{ secrets.APP_KEYSTORE_PASSWORD }}
+          CUSTOM_KEY_ALIAS: ${{ secrets.APP_KEYSTORE_ALIAS }}
+          CUSTOM_KEY_PASS: ${{ secrets.APP_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KS_PATH="${{ runner.temp }}/v2zaki-release.jks"
+
+          if [[ -n "$CUSTOM_KS_B64" && -n "$CUSTOM_STORE_PASS" && -n "$CUSTOM_KEY_ALIAS" && -n "$CUSTOM_KEY_PASS" ]]; then
+            echo "Using custom signing keystore from repository secrets."
+            printf '%s' "$CUSTOM_KS_B64" | base64 --decode > "$KS_PATH"
+            echo "store_file=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "store_password=$CUSTOM_STORE_PASS" >> "$GITHUB_OUTPUT"
+            echo "key_alias=$CUSTOM_KEY_ALIAS" >> "$GITHUB_OUTPUT"
+            echo "key_password=$CUSTOM_KEY_PASS" >> "$GITHUB_OUTPUT"
+          else
+            echo "No custom signing secrets configured — generating release signing keystore automatically."
+            AUTO_PASS="V2ZakiReleaseKeystore2026"
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -storetype JKS \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias v2zaki \
+              -storepass "$AUTO_PASS" \
+              -keypass "$AUTO_PASS" \
+              -dname "CN=V2Zaki, OU=Mobile, O=Hassan Zakizadeh, L=Tehran, ST=Tehran, C=IR"
+            echo "store_file=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "store_password=$AUTO_PASS" >> "$GITHUB_OUTPUT"
+            echo "key_alias=v2zaki" >> "$GITHUB_OUTPUT"
+            echo "key_password=$AUTO_PASS" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build V2Zaki Release APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAVOR="${{ inputs.build_flavor || 'playstore' }}"
+          FLAVOR_CAP="$(echo "${FLAVOR:0:1}" | tr '[:lower:]' '[:upper:]')${FLAVOR:1}"
+
+          cd "${{ github.workspace }}/V2rayNG"
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          chmod +x gradlew
+
+          ./gradlew "assemble${FLAVOR_CAP}Release" \
+            -Pandroid.injected.signing.store.file="${{ steps.keystore.outputs.store_file }}" \
+            -Pandroid.injected.signing.store.password="${{ steps.keystore.outputs.store_password }}" \
+            -Pandroid.injected.signing.key.alias="${{ steps.keystore.outputs.key_alias }}" \
+            -Pandroid.injected.signing.key.password="${{ steps.keystore.outputs.key_password }}"
+
+      - name: Stage Universal, ARM64-v8a, and ARMv7a APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAVOR="${{ inputs.build_flavor || 'playstore' }}"
+          APK_DIR="${{ github.workspace }}/V2rayNG/app/build/outputs/apk/${FLAVOR}/release"
+          STAGE_DIR="${{ runner.temp }}/v2zaki-apks"
+          mkdir -p "$STAGE_DIR/universal" "$STAGE_DIR/arm64-v8a" "$STAGE_DIR/armeabi-v7a"
+
+          VER="$(grep -m1 'versionName' "${{ github.workspace }}/V2rayNG/app/build.gradle.kts" | sed -E 's/.*"([^"]+)".*/\1/' || echo '1.0.0')"
+
+          UNI_APK="$(find "$APK_DIR" -maxdepth 1 -type f -name '*universal*.apk' | head -n1)"
+          ARM64_APK="$(find "$APK_DIR" -maxdepth 1 -type f -name '*arm64-v8a*.apk' | head -n1)"
+          ARMV7_APK="$(find "$APK_DIR" -maxdepth 1 -type f -name '*armeabi-v7a*.apk' | head -n1)"
+
+          [[ -f "$UNI_APK" ]] || { echo "::error::Universal APK not found in $APK_DIR"; exit 1; }
+          [[ -f "$ARM64_APK" ]] || { echo "::error::ARM64-v8a APK not found in $APK_DIR"; exit 1; }
+          [[ -f "$ARMV7_APK" ]] || { echo "::error::ARMv7a APK not found in $APK_DIR"; exit 1; }
+
+          cp "$UNI_APK"   "$STAGE_DIR/universal/V2Zaki_${VER}_universal.apk"
+          cp "$ARM64_APK" "$STAGE_DIR/arm64-v8a/V2Zaki_${VER}_arm64-v8a.apk"
+          cp "$ARMV7_APK" "$STAGE_DIR/armeabi-v7a/V2Zaki_${VER}_armeabi-v7a.apk"
+
+          {
+            echo "### V2Zaki Android Build Output"
+            echo "| Target | File | Size |"
+            echo "| :--- | :--- | :--- |"
+            echo "| Universal | \`V2Zaki_${VER}_universal.apk\` | $(du -h "$STAGE_DIR/universal/V2Zaki_${VER}_universal.apk" | cut -f1) |"
+            echo "| ARM64-v8a | \`V2Zaki_${VER}_arm64-v8a.apk\` | $(du -h "$STAGE_DIR/arm64-v8a/V2Zaki_${VER}_arm64-v8a.apk" | cut -f1) |"
+            echo "| ARMv7a | \`V2Zaki_${VER}_armeabi-v7a.apk\` | $(du -h "$STAGE_DIR/armeabi-v7a/V2Zaki_${VER}_armeabi-v7a.apk" | cut -f1) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Universal APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: V2Zaki-Universal
+          path: ${{ runner.temp }}/v2zaki-apks/universal/*.apk
+          if-no-files-found: error
+
+      - name: Upload ARM64-v8a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: V2Zaki-ARM64-v8a
+          path: ${{ runner.temp }}/v2zaki-apks/arm64-v8a/*.apk
+          if-no-files-found: error
+
+      - name: Upload ARMv7a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: V2Zaki-ARMv7a
+          path: ${{ runner.temp }}/v2zaki-apks/armeabi-v7a/*.apk
+          if-no-files-found: error
