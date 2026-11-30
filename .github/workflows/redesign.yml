@@ -1,0 +1,159 @@
+name: V2Zaki Redesign Workflow
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - '*.zip'
+  workflow_dispatch:
+    inputs:
+      zip_file:
+        description: 'Optional ZIP filename in repository root (leave empty to auto-detect)'
+        required: false
+        default: ''
+        type: string
+      trigger_build:
+        description: 'Automatically start Android Build Workflow after applying redesign'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: v2zaki-redesign-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apply-redesign:
+    name: Extract & Apply V2Zaki Redesign Package
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Locate redesign ZIP package
+        id: find_zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT_ZIP="${{ github.event.inputs.zip_file }}"
+          ZIP_PATH=""
+
+          if [[ -n "$INPUT_ZIP" ]]; then
+            if [[ -f "$INPUT_ZIP" ]]; then
+              ZIP_PATH="$INPUT_ZIP"
+            else
+              echo "::error::Specified ZIP file not found in repository root: $INPUT_ZIP"
+              exit 1
+            fi
+          else
+            shopt -s nullglob nocaseglob
+            for candidate in v2zaki*.zip *redesign*.zip *.zip; do
+              if [[ -f "$candidate" ]]; then
+                ZIP_PATH="$candidate"
+                break
+              fi
+            done
+          fi
+
+          if [[ -z "$ZIP_PATH" ]]; then
+            echo "No redesign ZIP file found in repository root. Nothing to apply."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Found redesign archive: $ZIP_PATH"
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Extract and apply redesign files
+        if: steps.find_zip.outputs.found == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_PATH="${{ steps.find_zip.outputs.zip_path }}"
+          TMP_DIR="$(mktemp -d)"
+
+          unzip -o -q "$ZIP_PATH" -d "$TMP_DIR"
+          rm -rf "$TMP_DIR/__MACOSX"
+
+          # Unwrap single top-level folder inside ZIP if present
+          SRC_DIR="$TMP_DIR"
+          TOP_ENTRIES=("$TMP_DIR"/*)
+          if [[ "${#TOP_ENTRIES[@]}" -eq 1 && -d "${TOP_ENTRIES[0]}" ]]; then
+            INNER_NAME="$(basename "${TOP_ENTRIES[0]}")"
+            if [[ "$INNER_NAME" != "V2rayNG" && "$INNER_NAME" != "fastlane" && "$INNER_NAME" != ".github" ]]; then
+              SRC_DIR="${TOP_ENTRIES[0]}"
+            fi
+          fi
+
+          echo "Syncing files from $SRC_DIR into repository root..."
+          # Exclude .git and .github/workflows so default GITHUB_TOKEN push succeeds cleanly
+          rsync -av \
+            --exclude='.git/' \
+            --exclude='.github/workflows/' \
+            --exclude='__MACOSX/' \
+            --exclude='.DS_Store' \
+            --exclude='apply_redesign.py' \
+            --exclude='apply_redesign.sh' \
+            "$SRC_DIR/" "${{ github.workspace }}/"
+
+          # Execute optional automation script if included in the ZIP
+          if [[ -f "$SRC_DIR/apply_redesign.py" ]]; then
+            echo "Running bundled apply_redesign.py..."
+            python3 "$SRC_DIR/apply_redesign.py" "${{ github.workspace }}"
+          fi
+          if [[ -f "$SRC_DIR/apply_redesign.sh" ]]; then
+            echo "Running bundled apply_redesign.sh..."
+            bash "$SRC_DIR/apply_redesign.sh" "${{ github.workspace }}"
+          fi
+
+          # Remove uploaded ZIP from repo root to keep repository clean
+          rm -f "${{ github.workspace }}/$ZIP_PATH"
+          rm -rf "$TMP_DIR"
+
+      - name: Commit and push redesign changes
+        if: steps.find_zip.outputs.found == 'true'
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "V2Zaki Redesign Bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No file changes detected after extraction."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git commit -m "chore(v2zaki): apply redesign package (${{ steps.find_zip.outputs.zip_path }})"
+          git push origin "HEAD:${{ github.ref_name }}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Android Build Workflow
+        if: |
+          steps.find_zip.outputs.found == 'true' &&
+          (github.event_name == 'push' || inputs.trigger_build == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Dispatching Android Build Workflow on branch ${{ github.ref_name }}..."
+          gh workflow run android-build.yml --ref "${{ github.ref_name }}"
+          {
+            echo "### V2Zaki Redesign Applied"
+            echo "- Archive: \`${{ steps.find_zip.outputs.zip_path }}\`"
+            echo "- Android Build Workflow has been triggered automatically."
+          } >> "$GITHUB_STEP_SUMMARY"
