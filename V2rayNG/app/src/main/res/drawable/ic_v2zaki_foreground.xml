@@ -4,14 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist Monochrome V2Zaki Emblem (geometric V + ZakiPanel corner dots) -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M34,36 L43.5,36 L54,63 L64.5,36 L74,36 L58.5,73 L49.5,73 Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M49,26 A2.5,2.5 0 1,1 54,26 A2.5,2.5 0 1,1 49,26 Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M56,26 A2.5,2.5 0 1,1 61,26 A2.5,2.5 0 1,1 56,26 Z" />
+        android:pathData="M35,38 L43.5,38 L54,62.5 L64.5,38 L73,38 L57.8,72 L50.2,72 Z" />
 </vector>

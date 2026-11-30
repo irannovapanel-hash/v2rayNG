@@ -19,6 +19,7 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.LauncherManager
 import com.v2ray.ang.enums.PermissionType
 import com.v2ray.ang.handler.AppNotificationManager
+import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.ui.mobile.base.HelperBaseComponentActivity
 import com.v2ray.ang.ui.mobile.main.component.MainDestination
@@ -35,13 +36,20 @@ open class MainActivity : HelperBaseComponentActivity() {
     private var showSplash by mutableStateOf(true)
 
     private val requestVpnPermission =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (it.resultCode == RESULT_OK) startV2Ray()
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                startV2Ray()
+            } else {
+                AppNotificationManager.show("VPN permission is required to connect")
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         showSplash = true
+        // Ensure VPN mode is always active in single-page V2Zaki
+        MmkvManager.encodeSettings(AppConfig.PREF_MODE, AppConfig.VPN)
+        MmkvManager.encodeSettings(AppConfig.PREF_ROOT_MODE_ENABLE, false)
         mainViewModel.onAction(MainAction.Initialize)
         checkAndRequestPermission(PermissionType.POST_NOTIFICATIONS) {}
     }
@@ -84,7 +92,7 @@ open class MainActivity : HelperBaseComponentActivity() {
                 finishAndRemoveTask()
             }
             else -> {
-                // Single-page V2Zaki intentionally blocks all other actions (edit, share, ping, sort, etc.)
+                // Single-page V2Zaki intentionally blocks all other actions
             }
         }
     }
@@ -102,23 +110,42 @@ open class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun requestServiceStart() {
+        val selected = mainViewModel.uiState.value.selectedGuid
+            ?.takeIf { it.isNotEmpty() }
+            ?: MmkvManager.getSelectServer()
+        if (selected.isNullOrEmpty()) {
+            AppNotificationManager.show("Tap + to add a subscription first")
+            return
+        }
+        if (selected != mainViewModel.uiState.value.selectedGuid) {
+            mainViewModel.updateSelectedGuid(selected)
+        }
+
         if (!SettingsManager.isVpnMode()) {
             startV2Ray()
             return
         }
-        val intent = VpnService.prepare(this)
-        if (intent == null) startV2Ray() else requestVpnPermission.launch(intent)
+
+        val intent = runCatching { VpnService.prepare(this) }.getOrNull()
+        if (intent == null) {
+            startV2Ray()
+        } else {
+            requestVpnPermission.launch(intent)
+        }
     }
 
     private fun startV2Ray() {
-        if (mainViewModel.uiState.value.selectedGuid.isNullOrEmpty()) {
+        val selected = mainViewModel.uiState.value.selectedGuid
+            ?.takeIf { it.isNotEmpty() }
+            ?: MmkvManager.getSelectServer()
+        if (selected.isNullOrEmpty()) {
             AppNotificationManager.show("Tap + to add a subscription first")
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
             checkAndRequestPermission(PermissionType.ACCESS_LOCAL_NETWORK) {}
         }
-        LauncherManager.startService(this)
+        LauncherManager.startService(this, selected)
     }
 
     private fun setSelectServer(guid: String) {

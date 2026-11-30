@@ -10,8 +10,8 @@
 
     <FrameLayout
         android:id="@+id/layout_background"
-        android:layout_width="46dp"
-        android:layout_height="46dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:layout_gravity="center"
         android:background="@drawable/ic_rounded_corner_inactive">
 
@@ -22,7 +22,7 @@
             android:layout_gravity="center"
             android:importantForAccessibility="no"
             android:scaleType="fitCenter"
-            android:src="@drawable/ic_play_24dp" />
+            android:src="@drawable/ic_v2zaki_glyph_white" />
     </FrameLayout>
 
     <TextView
@@ -31,7 +31,7 @@
         android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:shadowColor="#C0000000"
+        android:shadowColor="#B0000000"
         android:shadowDx="0"
         android:shadowDy="1"
         android:shadowRadius="4"

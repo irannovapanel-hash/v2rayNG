@@ -53,7 +53,14 @@ object SettingsManager {
      */
     private fun initRoutingRulesets(context: Context) {
         val exist = MmkvManager.decodeRoutingRulesets()
-        if (exist.isNullOrEmpty()) {
+        val hasGeoRef = exist?.any { rule ->
+            (rule.ip?.any { it.startsWith("geoip:") || it.startsWith("ext:") } == true) ||
+                (rule.domain?.any { it.startsWith("geosite:") || it.startsWith("ext:") } == true)
+        } == true
+        val assetsDir = File(Utils.userAssetPath(context))
+        val hasGeoFiles = File(assetsDir, AppConfig.GEOSITE_DAT).exists() &&
+            File(assetsDir, AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT).exists()
+        if (exist.isNullOrEmpty() || (hasGeoRef && !hasGeoFiles)) {
             val rulesetList = getPresetRoutingRulesets(context)
             MmkvManager.encodeRoutingRulesets(rulesetList)
         }
