@@ -124,7 +124,7 @@ object V2ZakiSubscriptionHelper {
         MmkvManager.encodeSubscription(newSubId, newSubItem)
 
         val parsedCount = if (fetchResult.body.isNotBlank()) {
-            AngConfigManager.parseConfigViaSub(fetchResult.body, newSubId, false)
+            AngConfigManager.importBatchConfig(fetchResult.body, newSubId, false).first
         } else {
             0
         }
@@ -185,7 +185,7 @@ object V2ZakiSubscriptionHelper {
 
         // Update configs if payload contains valid entries (MmkvManager preserves selected server automatically)
         if (fetchResult.body.isNotBlank()) {
-            AngConfigManager.parseConfigViaSub(fetchResult.body, activeSub.guid, false)
+            AngConfigManager.importBatchConfig(fetchResult.body, activeSub.guid, false)
         }
 
         // Always update usageInfo and lastUpdated when the server responded (including when remaining = 0)
